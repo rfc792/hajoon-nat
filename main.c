@@ -4,6 +4,14 @@
 #include <linux/skbuff.h>
 #include <linux/netfilter_ipv4.h>
 #include <net/net_namespace.h>
+#include <linux/ip.h>
+#include <linux/byteorder/generic.h>
+
+#include "protocol/icmp.h"
+
+// interface index numbers
+static int wan_index = 2;
+static int lan_indexes[1] = {4};
 
 static struct nf_hook_ops nfhos[2] = {
     {
@@ -18,15 +26,56 @@ static struct nf_hook_ops nfhos[2] = {
     },
 };
 
-static unsigned int hook(void *pb, struct sk_buff *skb, const struct nf_hook_state *state) {
-    switch (state->hook) {
-        case NF_INET_PRE_ROUTING: {
-            break;
-        }
+static int is_local_addr(u32 addr) {
+    // 10.0.0.0/8
+    if ((addr & 0xff000000U) == 0x0a000000U) {
+        return 1;
+    }
 
-        case NF_INET_POST_ROUTING: {
-            break;
+    // 172.16.0.0/12
+    if ((addr & 0xfff00000U) == 0xac100000U) {
+        return 1;
+    }
+
+    // 192.168.0.0/16
+    if ((addr & 0xffff0000U) == 0xc0a80000U) {
+        return 1;
+    }
+
+    return 0;
+}
+
+static unsigned int inbound_handler(struct sk_buff *skb, const struct nf_hook_state *state) {
+    return NF_ACCEPT;
+}
+
+static unsigned int outbound_handler(struct sk_buff *skb, const struct nf_hook_state *state) {
+    if (skb_ensure_writable(skb, skb->len)) {
+        return NF_DROP;
+    }
+
+    struct iphdr *iph = (struct iphdr *)skb->data;
+    if (is_local_addr(ntohl(iph->daddr))) {
+        return NF_ACCEPT; // WAN -> LAN
+    } else if (!is_local_addr(ntohl(iph->saddr))) {
+        return NF_ACCEPT; // -> WAN
+    }
+
+    // LAN -> WAN
+    switch (iph->protocol) {
+        case 1: { // icmp
+            return icmp_handler(skb, state);
         }
+    }
+
+    return NF_ACCEPT;
+}
+
+static unsigned int hook(void *pb, struct sk_buff *skb, const struct nf_hook_state *state) {
+    if (state->out) {
+        return outbound_handler(skb, state);
+    } else if (state->in) {
+        return inbound_handler(skb, state);
     }
 
     return NF_ACCEPT;
