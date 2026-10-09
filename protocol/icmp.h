@@ -4,6 +4,6 @@
 #include <linux/skbuff.h>
 #include <linux/netfilter.h>
 
-int icmp_handler(struct sk_buff *, const struct nf_hook_state *);
+int icmp_handler(int, struct sk_buff *, const struct nf_hook_state *);
 
 #endif
