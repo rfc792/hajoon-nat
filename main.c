@@ -9,10 +9,6 @@
 
 #include "protocol/icmp.h"
 
-// interface index numbers
-static int wan_index = 2;
-static int lan_indexes[1] = {4};
-
 static struct nf_hook_ops nfhos[2] = {
     {
         .pf       = PF_INET,
@@ -56,7 +52,7 @@ static unsigned int outbound_handler(struct sk_buff *skb, const struct nf_hook_s
 
     struct iphdr *iph = (struct iphdr *)skb->data;
     if (is_local_addr(ntohl(iph->daddr))) {
-        return NF_ACCEPT; // WAN -> LAN
+        return NF_ACCEPT; // WAN -> LAN or LAN -> LAN
     } else if (!is_local_addr(ntohl(iph->saddr))) {
         return NF_ACCEPT; // -> WAN
     }
