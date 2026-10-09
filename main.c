@@ -42,6 +42,22 @@ static int is_local_addr(u32 addr) {
 }
 
 static unsigned int inbound_handler(struct sk_buff *skb, const struct nf_hook_state *state) {
+    if (skb_ensure_writable(skb, skb->len)) {
+        return NF_DROP;
+    }
+
+    struct iphdr *iph = (struct iphdr *)skb->data;
+    if (is_local_addr(ntohl(iph->daddr))) {
+        return NF_ACCEPT; // -> LAN
+    }
+
+    // WAN ->
+    switch (iph->protocol) {
+        case 1: { // icmp
+            return icmp_handler(0, skb, state);
+        }
+    }
+
     return NF_ACCEPT;
 }
 
@@ -60,7 +76,7 @@ static unsigned int outbound_handler(struct sk_buff *skb, const struct nf_hook_s
     // LAN -> WAN
     switch (iph->protocol) {
         case 1: { // icmp
-            return icmp_handler(skb, state);
+            return icmp_handler(1, skb, state);
         }
     }
 
@@ -90,12 +106,16 @@ static int nat_init(void) {
         return ret;
     }
 
+    printk(KERN_INFO "hajoon nat loaded\n");
+
     return 0;
 }
 
 static void nat_exit(void) {
     const size_t nfhos_cnt = sizeof(nfhos)/sizeof(nfhos[0]);
     nf_unregister_net_hooks(&init_net, nfhos, (unsigned int)nfhos_cnt);
+
+    printk(KERN_INFO "hajoon nat unloaded\n");
 }
 
 module_init(nat_init);
