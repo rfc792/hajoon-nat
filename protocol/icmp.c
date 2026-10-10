@@ -6,62 +6,116 @@
 #include <linux/inetdevice.h>
 #include <linux/hashtable.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
+#include <linux/random.h>
+#include <net/ip.h>
+#include <net/checksum.h>
 
 #include "icmp.h"
-#include "checksum.h"
 
 struct icmp_state_entry {
     __be32 src;
     __be32 dst;
-    __be16 id;
+
+    __be16 old_id;
+    __be16 new_id;
     
     struct hlist_node node;
 };
 
-// size is 1024 (2^10)
-static DEFINE_HASHTABLE(icmp_states, 10);
+static DEFINE_SPINLOCK(icmp_states_lock);
+static DEFINE_HASHTABLE(icmp_states, 10); // size is 1024 (2^10)
 
 static int icmp_echo_outbound_handler(struct sk_buff *skb, struct iphdr *iph, struct icmphdr *icmph, const struct nf_hook_state *state) {
-    struct icmp_state_entry *entry = NULL;
+    struct icmp_state_entry *e = NULL;
+    struct icmp_state_entry *e_new = kmalloc(sizeof(*e_new), GFP_ATOMIC);
+    if (!e_new) return -1;
 
-    int key = (int)(ntohl(iph->daddr)+ntohs(icmph->un.echo.id));
-    hash_for_each_possible(icmp_states, entry, node, key) {
-        if (entry->id == icmph->un.echo.id && entry->src != iph->saddr) {
-            return -1; // TMP (ID rewrite 해야함)
+    int key = (int)ntohl(iph->daddr);
+    __be16 new_id = htons(get_random_u16());
+
+    spin_lock_bh(&icmp_states_lock);
+
+    int already = 0;
+    hash_for_each_possible(icmp_states, e, node, key) {
+        if (e->src == iph->saddr && e->dst == iph->daddr && e->old_id == icmph->un.echo.id) {
+            already = 1;
+            new_id = e->new_id;
+            kfree(e_new);
+
+            break;
         }
     }
 
-    entry = kmalloc(sizeof(*entry), GFP_KERNEL);
-    if (!entry) return -1;
+    if (!already) {
+        int made = 0;
+        for (int i = 0; i < 15; i++) {
+            int dup = 0;
 
-    entry->src = iph->saddr;
-    entry->dst = iph->daddr;
+            new_id = htons(get_random_u16());
+            hash_for_each_possible(icmp_states, e, node, key) {
+                if (e->new_id == new_id) {
+                    dup = 1;
+                    break;
+                }
+            }
 
-    entry->id = icmph->un.echo.id;
+            if (!dup) {
+                made = 1;
+                break;
+            }
+        }
 
-    hash_add(icmp_states, &entry->node, key);
+        // failed to make new id
+        if (!made) {
+            spin_unlock_bh(&icmp_states_lock);
+            kfree(e_new);
+
+            return -1;
+        }
+
+        e_new->src = iph->saddr;
+        e_new->dst = iph->daddr;
+
+        e_new->new_id = new_id;
+        e_new->old_id = icmph->un.echo.id;
+
+        hash_add(icmp_states, &e_new->node, key);
+    }
+    spin_unlock_bh(&icmp_states_lock);
+
+    csum_replace2(&icmph->checksum, icmph->un.echo.id, new_id);
+    icmph->un.echo.id = new_id;
 
     iph->saddr = inet_select_addr(state->out, 0, RT_SCOPE_UNIVERSE);
-    iph->check = 0;
-    iph->check = checksum(skb->data, iph->ihl * 4);
+    ip_send_check(iph);
 
     return 0;
 }
 
 static int icmp_echo_inbound_handler(struct sk_buff *skb, struct iphdr *iph, struct icmphdr *icmph) {
     struct icmp_state_entry *entry = NULL;
-    int key = (int)(ntohl(iph->saddr)+ntohs(icmph->un.echo.id));
+    int key = (int)(ntohl(iph->saddr));
+
+    spin_lock_bh(&icmp_states_lock);
+
+    int ret = -1;
     hash_for_each_possible(icmp_states, entry, node, key) {
-        if (entry->dst == iph->saddr && entry->id == icmph->un.echo.id) {
-            iph->daddr = entry->src;
-            iph->check = 0;
-            iph->check = checksum(skb->data, iph->ihl*4);
+        if (entry->dst == iph->saddr && entry->new_id == icmph->un.echo.id) {
+            csum_replace2(&icmph->checksum, icmph->un.echo.id, entry->old_id);
+            icmph->un.echo.id = entry->old_id;
             
-            return 0;
+            iph->daddr = entry->src;
+            ip_send_check(iph);
+            
+            ret = 0;
+
+            break;
         }
     }
 
-    return -1;
+    spin_unlock_bh(&icmp_states_lock);
+    return ret;
 }
 
 // way definition: 0 = inbound, 1 = outbound
