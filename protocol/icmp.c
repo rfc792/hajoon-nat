@@ -11,11 +11,20 @@
 #include <net/checksum.h>
 #include <linux/ktime.h>
 #include <linux/workqueue.h>
+#include <linux/xxhash.h>
 
 #include "icmp.h"
 
 #define ICMP_TIMEOUT_MS 15000 // 15 second
+#define ICMP_ECHO_RECORD_MAX 32
 #define ICMP_TIMEOUT_INTERVAL 5*HZ // 5 second
+
+struct icmp_echo_record {
+    int use;
+
+    u64 hash;
+    __be16 seq;
+};
 
 struct icmp_state_entry {
     __be32 src;
@@ -23,9 +32,12 @@ struct icmp_state_entry {
 
     __be16 old_id;
     __be16 new_id;
-    
+
     ktime_t last_seen;
 
+    unsigned int record_next; // records next index number
+    struct icmp_echo_record records[ICMP_ECHO_RECORD_MAX];
+    
     struct hlist_node node;
 };
 
@@ -58,8 +70,13 @@ static void icmp_timeout_worker(struct work_struct *w) {
 
 static int icmp_echo_outbound_handler(struct sk_buff *skb, struct iphdr *iph, struct icmphdr *icmph, const struct nf_hook_state *state) {
     struct icmp_state_entry *e = NULL;
-    struct icmp_state_entry *e_new = kmalloc(sizeof(*e_new), GFP_ATOMIC);
+    struct icmp_state_entry *e_new = kzalloc(sizeof(*e_new), GFP_ATOMIC);
     if (!e_new) return -1;
+
+    u8 *data = skb->data+sizeof(*icmph)+(iph->ihl*4);
+    unsigned int data_len = skb->len-(sizeof(*icmph)+(iph->ihl*4));
+
+    u64 data_hash = xxh64(data, data_len, 0); 
 
     int key = (int)ntohl(iph->daddr);
     __be16 new_id = htons(get_random_u16());
@@ -73,6 +90,15 @@ static int icmp_echo_outbound_handler(struct sk_buff *skb, struct iphdr *iph, st
             new_id = e->new_id;
 
             e->last_seen = ktime_get();
+            
+            if (e->record_next >= ICMP_ECHO_RECORD_MAX) {
+                e->record_next = 0;
+            }
+            
+            e->records[e->record_next].use = 1;
+            e->records[e->record_next].seq = icmph->un.echo.sequence;
+            e->records[e->record_next].hash = data_hash;
+            e->record_next++;
 
             kfree(e_new);
             break;
@@ -113,6 +139,12 @@ static int icmp_echo_outbound_handler(struct sk_buff *skb, struct iphdr *iph, st
         e_new->old_id = icmph->un.echo.id;
 
         e_new->last_seen = ktime_get();
+        
+        e_new->record_next = 0;
+        e_new->records[e_new->record_next].use = 1;
+        e_new->records[e_new->record_next].seq = icmph->un.echo.sequence;
+        e_new->records[e_new->record_next].hash = data_hash;
+        e_new->record_next++;
 
         hash_add(icmp_states, &e_new->node, key);
     }
@@ -131,12 +163,35 @@ static int icmp_echo_inbound_handler(struct sk_buff *skb, struct iphdr *iph, str
     struct icmp_state_entry *entry = NULL;
     int key = (int)(ntohl(iph->saddr));
 
+    u8 *data = skb->data+sizeof(*icmph)+(iph->ihl*4);
+    unsigned int data_len = skb->len-(sizeof(*icmph)+(iph->ihl*4));
+
+    u64 data_hash = xxh64(data, data_len, 0); 
+    ktime_t now = ktime_get();
+
     spin_lock_bh(&icmp_states_lock);
 
     int ret = -1;
     hash_for_each_possible(icmp_states, entry, node, key) {
-        if (entry->dst == iph->saddr && entry->new_id == icmph->un.echo.id) {
-            entry->last_seen = ktime_get();
+        if (entry->dst == iph->saddr && entry->new_id == icmph->un.echo.id) {            
+            int correct = 0;
+            for (int i = 0; i < ICMP_ECHO_RECORD_MAX; i++) {
+                if (!entry->records[i].use) {
+                    continue;
+                }
+                
+                if (entry->records[i].seq == icmph->un.echo.sequence && entry->records[i].hash == data_hash) {
+                    correct = 1;
+                    break;
+                }
+            }
+
+            if (!correct) {
+                ret = -1;
+                break;
+            }
+            
+            entry->last_seen = now;
             
             csum_replace2(&icmph->checksum, icmph->un.echo.id, entry->old_id);
             icmph->un.echo.id = entry->old_id;
