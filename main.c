@@ -99,6 +99,8 @@ static int nat_init(void) {
     for (int i = 0; i < nfhos_cnt; i++) {
         nfhos[i].hook = hook;
     }
+
+    init_icmp();
     
     int ret = nf_register_net_hooks(&init_net, nfhos, (unsigned int)nfhos_cnt);
     if (ret) {
@@ -114,6 +116,8 @@ static int nat_init(void) {
 static void nat_exit(void) {
     const size_t nfhos_cnt = sizeof(nfhos)/sizeof(nfhos[0]);
     nf_unregister_net_hooks(&init_net, nfhos, (unsigned int)nfhos_cnt);
+
+    deinit_icmp();
 
     printk(KERN_INFO "hajoon nat unloaded\n");
 }
