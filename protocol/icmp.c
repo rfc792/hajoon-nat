@@ -1,4 +1,3 @@
-// TODO: make timeout
 #include <linux/ip.h>
 #include <linux/icmp.h>
 #include <linux/skbuff.h>
@@ -10,8 +9,13 @@
 #include <linux/random.h>
 #include <net/ip.h>
 #include <net/checksum.h>
+#include <linux/ktime.h>
+#include <linux/workqueue.h>
 
 #include "icmp.h"
+
+#define ICMP_TIMEOUT_MS 15000 // 15 second
+#define ICMP_TIMEOUT_INTERVAL 5*HZ // 5 second
 
 struct icmp_state_entry {
     __be32 src;
@@ -20,11 +24,37 @@ struct icmp_state_entry {
     __be16 old_id;
     __be16 new_id;
     
+    ktime_t last_seen;
+
     struct hlist_node node;
 };
 
 static DEFINE_SPINLOCK(icmp_states_lock);
 static DEFINE_HASHTABLE(icmp_states, 10); // size is 1024 (2^10)
+
+static void icmp_timeout_worker(struct work_struct *);
+static DECLARE_DELAYED_WORK(icmp_timeout_work, icmp_timeout_worker);
+
+static void icmp_timeout_worker(struct work_struct *w) {
+    ktime_t now = ktime_get();
+
+    spin_lock_bh(&icmp_states_lock);
+
+    struct hlist_node *tmp; // next node's address
+    struct icmp_state_entry *e; // current node address
+    
+    unsigned int i;
+    hash_for_each_safe(icmp_states, i, tmp, e, node) {
+        if (ktime_ms_delta(now, e->last_seen) >= ICMP_TIMEOUT_MS) {
+            hash_del(&e->node);
+            kfree(e);
+        }
+    }
+
+    spin_unlock_bh(&icmp_states_lock);
+
+    schedule_delayed_work(&icmp_timeout_work, ICMP_TIMEOUT_INTERVAL);
+}
 
 static int icmp_echo_outbound_handler(struct sk_buff *skb, struct iphdr *iph, struct icmphdr *icmph, const struct nf_hook_state *state) {
     struct icmp_state_entry *e = NULL;
@@ -41,8 +71,10 @@ static int icmp_echo_outbound_handler(struct sk_buff *skb, struct iphdr *iph, st
         if (e->src == iph->saddr && e->dst == iph->daddr && e->old_id == icmph->un.echo.id) {
             already = 1;
             new_id = e->new_id;
-            kfree(e_new);
 
+            e->last_seen = ktime_get();
+
+            kfree(e_new);
             break;
         }
     }
@@ -80,6 +112,8 @@ static int icmp_echo_outbound_handler(struct sk_buff *skb, struct iphdr *iph, st
         e_new->new_id = new_id;
         e_new->old_id = icmph->un.echo.id;
 
+        e_new->last_seen = ktime_get();
+
         hash_add(icmp_states, &e_new->node, key);
     }
     spin_unlock_bh(&icmp_states_lock);
@@ -102,6 +136,8 @@ static int icmp_echo_inbound_handler(struct sk_buff *skb, struct iphdr *iph, str
     int ret = -1;
     hash_for_each_possible(icmp_states, entry, node, key) {
         if (entry->dst == iph->saddr && entry->new_id == icmph->un.echo.id) {
+            entry->last_seen = ktime_get();
+            
             csum_replace2(&icmph->checksum, icmph->un.echo.id, entry->old_id);
             icmph->un.echo.id = entry->old_id;
             
@@ -153,4 +189,24 @@ int icmp_handler(int way, struct sk_buff *skb, const struct nf_hook_state *state
     }
 
     return NF_ACCEPT;
+}
+
+void init_icmp(void) {
+    schedule_delayed_work(&icmp_timeout_work, ICMP_TIMEOUT_INTERVAL);
+}
+
+void deinit_icmp(void) {
+    cancel_delayed_work_sync(&icmp_timeout_work);
+    spin_lock_bh(&icmp_states_lock);
+
+    struct hlist_node *tmp; // next node's address
+    struct icmp_state_entry *e; // current node address
+    
+    unsigned int i;
+    hash_for_each_safe(icmp_states, i, tmp, e, node) {
+        hash_del(&e->node);
+        kfree(e);
+    }
+
+    spin_unlock_bh(&icmp_states_lock);
 }
