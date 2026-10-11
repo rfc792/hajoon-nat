@@ -101,9 +101,10 @@ static int nat_init(void) {
     }
 
     init_icmp();
-    
     int ret = nf_register_net_hooks(&init_net, nfhos, (unsigned int)nfhos_cnt);
     if (ret) {
+        deinit_icmp();
+
         printk(KERN_ERR "nf register error: %d\n", ret);
         return ret;
     }
@@ -115,8 +116,8 @@ static int nat_init(void) {
 
 static void nat_exit(void) {
     const size_t nfhos_cnt = sizeof(nfhos)/sizeof(nfhos[0]);
-    nf_unregister_net_hooks(&init_net, nfhos, (unsigned int)nfhos_cnt);
 
+    nf_unregister_net_hooks(&init_net, nfhos, (unsigned int)nfhos_cnt);
     deinit_icmp();
 
     printk(KERN_INFO "hajoon nat unloaded\n");
