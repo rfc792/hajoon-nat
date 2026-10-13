@@ -212,7 +212,7 @@ static int icmp_echo_inbound_handler(struct sk_buff *skb, struct iphdr *iph, str
 // way definition: 0 = inbound, 1 = outbound
 int icmp_handler(int way, struct sk_buff *skb, const struct nf_hook_state *state) {
     struct iphdr *iph = (struct iphdr *)skb->data;
-    if (iph->ihl < 5 || ntohs(iph->tot_len) < sizeof(struct iphdr) || ntohs(iph->tot_len) > skb->len) {
+    if (iph->ihl < 5 || ntohs(iph->tot_len) < iph->ihl*4+sizeof(struct icmphdr) || ntohs(iph->tot_len) > skb->len) {
         return NF_DROP;
     }
 
