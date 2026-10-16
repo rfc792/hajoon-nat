@@ -7,6 +7,7 @@
 #include <linux/ip.h>
 #include <linux/byteorder/generic.h>
 
+#include "protocol/udp.h"
 #include "protocol/icmp.h"
 
 static struct nf_hook_ops nfhos[2] = {
@@ -56,6 +57,10 @@ static unsigned int inbound_handler(struct sk_buff *skb, const struct nf_hook_st
         case 1: { // icmp
             return icmp_handler(0, skb, state);
         }
+
+        case 17: { // udp
+            return udp_handler(0, skb, state);
+        }
     }
 
     return NF_ACCEPT;
@@ -77,6 +82,10 @@ static unsigned int outbound_handler(struct sk_buff *skb, const struct nf_hook_s
     switch (iph->protocol) {
         case 1: { // icmp
             return icmp_handler(1, skb, state);
+        }
+
+        case 17: { // udp
+            return udp_handler(1, skb, state);
         }
     }
 
