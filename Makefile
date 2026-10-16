@@ -1,6 +1,6 @@
 obj-m += hajoon_nat.o
 
-hajoon_nat-objs := main.o protocol/icmp.o
+hajoon_nat-objs := main.o protocol/icmp.o protocol/udp.o
 
 KDIR := /lib/modules/$(shell uname -r)/build
 PWD  := $(shell pwd)
