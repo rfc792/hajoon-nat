@@ -14,7 +14,9 @@
 #include <linux/xxhash.h>
 
 #include "icmp.h"
+#include "../utils.h"
 
+#define ICMP_MAX_TRY 15
 #define ICMP_TIMEOUT_MS 15000 // 15 second
 #define ICMP_ECHO_RECORD_MAX 32
 #define ICMP_TIMEOUT_INTERVAL 5*HZ // 5 second
@@ -73,13 +75,14 @@ static int icmp_echo_outbound_handler(struct sk_buff *skb, struct iphdr *iph, st
     struct icmp_state_entry *e_new = kzalloc(sizeof(*e_new), GFP_ATOMIC);
     if (!e_new) return -1;
 
+    // parse data and get data's hash using xxh64
     u8 *data = skb->data+sizeof(*icmph)+(iph->ihl*4);
     unsigned int data_len = skb->len-(sizeof(*icmph)+(iph->ihl*4));
-
+    
     u64 data_hash = xxh64(data, data_len, 0); 
 
+    __be16 new_id = 0;
     int key = (int)ntohl(iph->daddr);
-    __be16 new_id = htons(get_random_u16());
 
     spin_lock_bh(&icmp_states_lock);
 
@@ -107,7 +110,7 @@ static int icmp_echo_outbound_handler(struct sk_buff *skb, struct iphdr *iph, st
 
     if (!already) {
         int made = 0;
-        for (int i = 0; i < 15; i++) {
+        for (int i = 0; i < ICMP_MAX_TRY; i++) {
             int dup = 0;
 
             new_id = htons(get_random_u16());
@@ -150,11 +153,15 @@ static int icmp_echo_outbound_handler(struct sk_buff *skb, struct iphdr *iph, st
     }
     spin_unlock_bh(&icmp_states_lock);
 
+
+    // do you need SNAT? (LAN -> WAN)
+    if (is_local_addr(ntohl(iph->saddr)) && !is_local_addr(ntohl(iph->daddr))) {
+        iph->saddr = inet_select_addr(state->out, 0, RT_SCOPE_UNIVERSE);
+        ip_send_check(iph);
+    }
+
     csum_replace2(&icmph->checksum, icmph->un.echo.id, new_id);
     icmph->un.echo.id = new_id;
-
-    iph->saddr = inet_select_addr(state->out, 0, RT_SCOPE_UNIVERSE);
-    ip_send_check(iph);
 
     return 0;
 }
