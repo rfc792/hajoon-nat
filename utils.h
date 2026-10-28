@@ -3,6 +3,9 @@
 
 #include <linux/types.h>
 
-int is_local_addr(u32);
+#define WAY_INBOUND 0
+#define WAY_OUTBOUND 1
+
+int is_local_addr(u32 addr);
 
 #endif
