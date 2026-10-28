@@ -10,6 +10,7 @@
 #include "utils.h"
 #include "protocol/udp.h"
 #include "protocol/icmp.h"
+#include "protocol/state.h"
 
 static struct nf_hook_ops nfhos[2] = {
     {
@@ -59,8 +60,7 @@ static unsigned int outbound_handler(struct sk_buff *skb, const struct nf_hook_s
         }
     }
 
-    //return NF_DROP;
-    return NF_ACCEPT;
+    return NF_DROP;
 }
 
 static unsigned int hook(void *pb, struct sk_buff *skb, const struct nf_hook_state *state) {
@@ -80,16 +80,17 @@ static int nat_init(void) {
         nfhos[i].hook = hook;
     }
 
-    init_icmp();
+    init_multi_timeout_worker();
+    
     int ret = nf_register_net_hooks(&init_net, nfhos, (unsigned int)nfhos_cnt);
     if (ret) {
-        deinit_icmp();
+        deinit_multi_timeout_worker();
 
         printk(KERN_ERR "nf register error: %d\n", ret);
         return ret;
     }
 
-    printk(KERN_INFO "hajoon nat loaded\n");
+    printk(KERN_INFO "hajoon's nat loaded\n");
 
     return 0;
 }
@@ -98,9 +99,10 @@ static void nat_exit(void) {
     const size_t nfhos_cnt = sizeof(nfhos)/sizeof(nfhos[0]);
 
     nf_unregister_net_hooks(&init_net, nfhos, (unsigned int)nfhos_cnt);
-    deinit_icmp();
+    
+    deinit_multi_timeout_worker();
 
-    printk(KERN_INFO "hajoon nat unloaded\n");
+    printk(KERN_INFO "hajoon's nat unloaded\n");
 }
 
 module_init(nat_init);
