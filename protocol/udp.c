@@ -2,12 +2,130 @@
 #include <linux/udp.h>
 #include <linux/skbuff.h>
 #include <linux/netfilter.h>
+#include <linux/hashtable.h>
+#include <linux/slab.h>
+#include <linux/spinlock.h>
 
 #include "udp.h"
+#include "../utils.h"
+
+#define UDP_MAX_TRY 15
+
+struct udp_state_entry {
+    __be32 src;
+    __be32 dst;
+
+    __be16 dport;
+
+    __be16 old_sport;
+    __be16 new_sport;
+
+    ktime_t last_seen;
+    
+    struct hlist_node node;
+};
+
+static DEFINE_SPINLOCK(udp_states_lock);
+static DEFINE_HASHTABLE(udp_states, 10); // size is 1024 (2^10)
+
+static int udp_inbound_handler(struct sk_buff *skb, const struct nf_hook_state *state, struct iphdr *iph, struct udphdr *udph) {
+    return NF_ACCEPT;
+}
+
+static int udp_outbound_handler(struct sk_buff *skb, const struct nf_hook_state *state, struct iphdr *iph, struct udphdr *udph) {
+    struct udp_state_entry *e = NULL;
+    struct udp_state_entry *e_new = kzalloc(sizeof(struct udp_state_entry), GFP_ATOMIC);
+    if (!e_new) return -1;
+    
+    __be16 new_port = 0;
+    int table_key = ntohs(udph->dest)+ntohl(iph->daddr); // the table key is dport + daddr
+
+    spin_lock_bh(&udp_states_lock);
+
+    int already = 0;
+    hash_for_each_possible(udp_states, e, node, table_key) {
+        if (e->src == iph->saddr && e->dst == iph->daddr && e-> old_sport == ntohs(udph->source)) {
+            already = 1;
+            
+            e->last_seen = ktime_get();
+            new_port = htons(e->new_sport);
+            
+            kfree(e_new);
+            break;
+        }
+    }
+
+    if (!already) {
+        int made = 0;
+        for (int i = 0; i < UDP_MAX_TRY; i++) {
+            int dup = 0;
+            new_port = htons(get_random_u16());
+            hash_for_each_possible(udp_states, e, node, table_key) {
+                if (e->new_sport == new_port) {
+                    dup = 1;
+                    break;
+                }
+            }
+
+            if (dup) {
+                continue;
+            }
+
+            made = 1;
+            break;
+        }
+        
+        // failed to make new source port
+        if (!made) {
+            spin_unlock_bh(&udp_states_lock);
+            kfree(e_new);
+
+            return -1;
+        }
+
+        e_new->src = iph->saddr;
+        e_new->dst = iph->daddr;
+
+        e_new->new_sport = new_port;
+        e_new->old_sport = ntohs(udph->source);
+
+        e_new->last_seen = ktime_get();
+        
+        hash_add(udp_states, &e_new->node, table_key);
+    }
+    spin_lock_bh(&udp_states_lock);
+
+    // do you need SNAT? (LAN -> WAN)
+    if (is_local_addr(ntohl(iph->saddr)) && !is_local_addr(ntohl(iph->daddr))) {
+        iph->saddr = inet_select_addr(state->out, 0, RT_SCOPE_UNIVERSE);
+        ip_send_check(iph);
+    }
+
+    csum_replace2(&udph->check, udph->source, htons(new_port));
+    udph->source = htons(new_port);
+
+    return NF_ACCEPT;
+}
 
 int udp_handler(int way, struct sk_buff *skb, const struct nf_hook_state *state) {
     struct iphdr *iph = (struct iphdr *)skb->data;
     if (iph->ihl < 5 || ntohs(iph->tot_len) < iph->ihl*4+sizeof(struct udphdr) || ntohs(iph->tot_len) > skb->len) {
+        return NF_DROP;
+    }
+
+    struct udphdr *udph = (struct udphdr *)(skb->data+iph->ihl*4);
+    if (iph->ihl*4+udph->len < ntohs(iph->tot_len)) {
+        return NF_DROP;
+    }
+
+    int ret = 0;
+    if (way == WAY_INBOUND) {
+        ret = udp_inbound_handler(skb, state, iph, udph);
+    } else if (way == WAY_OUTBOUND) {
+        ret = udp_outbound_handler(skb, state, iph, udph);
+    }
+
+    if (ret < 0) {
         return NF_DROP;
     }
 
