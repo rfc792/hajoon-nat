@@ -28,11 +28,46 @@ struct udp_state_entry {
 static DEFINE_SPINLOCK(udp_states_lock);
 static DEFINE_HASHTABLE(udp_states, 10); // size is 1024 (2^10)
 
-static int udp_inbound_handler(struct sk_buff *skb, const struct nf_hook_state *state, struct iphdr *iph, struct udphdr *udph) {
+static int udp_inbound_handler(const struct nf_hook_state *state, struct iphdr *iph, struct udphdr *udph) {
+    ktime_t now = ktime_get();
+    
+    struct udp_state_entry *e = NULL;
+    int table_key = ntohs(udph->source)+ntohl(iph->saddr);
+   
+    __be32 src = 0;
+    __be16 sport = 0;
+
+    int found = 0;
+    spin_lock_bh(&udp_states_lock);
+    hash_for_each_possible(udp_states, e, node, table_key) {
+        if (e->dst == ntohs(iph->saddr) && e->dport == ntohs(udph->source) && e->new_sport == ntohs(udph->dest)) {
+            found = 1;
+
+            src = e->src;
+            sport = e->old_sport;
+
+            e->last_seen = now;
+            break;
+        }
+    }
+    spin_lock_bh(&udp_states_lock);
+
+    if (!found) {
+        return NF_DROP;
+    }
+
+    csum_replace2(&udph->check, udph->dest, sport);
+    udph->dest = sport;
+    
+    iph->daddr = src;
+    ip_send_check(iph);
+
     return NF_ACCEPT;
 }
 
-static int udp_outbound_handler(struct sk_buff *skb, const struct nf_hook_state *state, struct iphdr *iph, struct udphdr *udph) {
+static int udp_outbound_handler(const struct nf_hook_state *state, struct iphdr *iph, struct udphdr *udph) {
+    ktime_t now = ktime_get();
+    
     struct udp_state_entry *e = NULL;
     struct udp_state_entry *e_new = kzalloc(sizeof(struct udp_state_entry), GFP_ATOMIC);
     if (!e_new) return -1;
@@ -47,8 +82,8 @@ static int udp_outbound_handler(struct sk_buff *skb, const struct nf_hook_state 
         if (e->src == iph->saddr && e->dst == iph->daddr && e-> old_sport == ntohs(udph->source)) {
             already = 1;
             
-            e->last_seen = ktime_get();
-            new_port = htons(e->new_sport);
+            e->last_seen = now;
+            new_port = e->new_sport;
             
             kfree(e_new);
             break;
@@ -87,9 +122,9 @@ static int udp_outbound_handler(struct sk_buff *skb, const struct nf_hook_state 
         e_new->dst = iph->daddr;
 
         e_new->new_sport = new_port;
-        e_new->old_sport = ntohs(udph->source);
+        e_new->old_sport = udph->source;
 
-        e_new->last_seen = ktime_get();
+        e_new->last_seen = now;
         
         hash_add(udp_states, &e_new->node, table_key);
     }
@@ -101,8 +136,8 @@ static int udp_outbound_handler(struct sk_buff *skb, const struct nf_hook_state 
         ip_send_check(iph);
     }
 
-    csum_replace2(&udph->check, udph->source, htons(new_port));
-    udph->source = htons(new_port);
+    csum_replace2(&udph->check, udph->source, new_port);
+    udph->source = new_port;
 
     return NF_ACCEPT;
 }
@@ -120,9 +155,9 @@ int udp_handler(int way, struct sk_buff *skb, const struct nf_hook_state *state)
 
     int ret = 0;
     if (way == WAY_INBOUND) {
-        ret = udp_inbound_handler(skb, state, iph, udph);
+        ret = udp_inbound_handler(state, iph, udph);
     } else if (way == WAY_OUTBOUND) {
-        ret = udp_outbound_handler(skb, state, iph, udph);
+        ret = udp_outbound_handler(state, iph, udph);
     }
 
     if (ret < 0) {
