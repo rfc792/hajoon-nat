@@ -2,6 +2,7 @@
 #include <linux/ktime.h>
 #include <linux/jiffies.h>
 
+#include "udp.h"
 #include "icmp.h"
 #include "state.h"
 
@@ -13,6 +14,7 @@ static DECLARE_DELAYED_WORK(multi_timeout_work, multi_timeout_worker);
 static void multi_timeout_worker(struct work_struct *w) {
     ktime_t now = ktime_get();
 
+    udp_timeout_handler(now);
     icmp_timeout_handler(now);
 
     schedule_delayed_work(&multi_timeout_work, MULTI_TIMEOUT_INTERVAL);
