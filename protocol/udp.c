@@ -5,11 +5,13 @@
 #include <linux/hashtable.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/ktime.h>
 
 #include "udp.h"
 #include "../utils.h"
 
 #define UDP_MAX_TRY 15
+#define UDP_TIMEOUT_MS 15000 // 15 second
 
 struct udp_state_entry {
     __be32 src;
@@ -165,4 +167,21 @@ int udp_handler(int way, struct sk_buff *skb, const struct nf_hook_state *state)
     }
 
     return NF_ACCEPT;
+}
+
+void udp_timeout_handler(ktime_t now) {
+    spin_lock_bh(&udp_states_lock);
+
+    struct hlist_node *tmp; // next node's address
+    struct udp_state_entry *e; // current node address
+    
+    unsigned int i;
+    hash_for_each_safe(udp_states, i, tmp, e, node) {
+        if (ktime_ms_delta(now, e->last_seen) >= UDP_TIMEOUT_MS) {
+            hash_del(&e->node);
+            kfree(e);
+        }
+    }
+
+    spin_unlock_bh(&udp_states_lock);
 }
