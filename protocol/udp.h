@@ -3,7 +3,9 @@
 
 #include <linux/skbuff.h>
 #include <linux/netfilter.h>
+#include <linux/ktime.h>
 
+void udp_timeout_handler(ktime_t);
 int udp_handler(int, struct sk_buff *, const struct nf_hook_state *);
 
 #endif
