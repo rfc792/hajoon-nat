@@ -2,7 +2,6 @@
 #include <linux/icmp.h>
 #include <linux/skbuff.h>
 #include <linux/netfilter.h>
-#include <linux/inetdevice.h>
 #include <linux/hashtable.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -11,6 +10,7 @@
 #include <net/checksum.h>
 #include <linux/ktime.h>
 #include <linux/xxhash.h>
+#include <linux/inetdevice.h>
 
 #include "icmp.h"
 #include "../utils.h"
@@ -126,7 +126,6 @@ static int icmp_echo_outbound_handler(struct sk_buff *skb, struct iphdr *iph, st
         hash_add(icmp_states, &e_new->node, key);
     }
     spin_unlock_bh(&icmp_states_lock);
-
 
     // do you need SNAT? (LAN -> WAN)
     if (is_local_addr(ntohl(iph->saddr)) && !is_local_addr(ntohl(iph->daddr))) {
