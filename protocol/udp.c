@@ -6,6 +6,8 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/ktime.h>
+#include <net/ip.h>
+#include <linux/inetdevice.h>
 
 #include "udp.h"
 #include "../utils.h"
@@ -42,7 +44,7 @@ static int udp_inbound_handler(const struct nf_hook_state *state, struct iphdr *
     int found = 0;
     spin_lock_bh(&udp_states_lock);
     hash_for_each_possible(udp_states, e, node, table_key) {
-        if (e->dst == ntohs(iph->saddr) && e->dport == ntohs(udph->source) && e->new_sport == ntohs(udph->dest)) {
+        if (e->dst == iph->saddr && e->dport == udph->source && e->new_sport == udph->dest) {
             found = 1;
 
             src = e->src;
@@ -52,7 +54,7 @@ static int udp_inbound_handler(const struct nf_hook_state *state, struct iphdr *
             break;
         }
     }
-    spin_lock_bh(&udp_states_lock);
+    spin_unlock_bh(&udp_states_lock);
 
     if (!found) {
         return NF_DROP;
@@ -61,6 +63,7 @@ static int udp_inbound_handler(const struct nf_hook_state *state, struct iphdr *
     csum_replace2(&udph->check, udph->dest, sport);
     udph->dest = sport;
     
+    csum_replace4(&udph->check, iph->daddr, src);
     iph->daddr = src;
     ip_send_check(iph);
 
@@ -81,7 +84,7 @@ static int udp_outbound_handler(const struct nf_hook_state *state, struct iphdr 
 
     int already = 0;
     hash_for_each_possible(udp_states, e, node, table_key) {
-        if (e->src == iph->saddr && e->dst == iph->daddr && e-> old_sport == ntohs(udph->source)) {
+        if (e->src == iph->saddr && e->dst == iph->daddr && e->dport == udph->dest && e->old_sport == udph->source) {
             already = 1;
             
             e->last_seen = now;
@@ -125,16 +128,20 @@ static int udp_outbound_handler(const struct nf_hook_state *state, struct iphdr 
 
         e_new->new_sport = new_port;
         e_new->old_sport = udph->source;
+        e_new->dport = udph->dest;
 
         e_new->last_seen = now;
         
         hash_add(udp_states, &e_new->node, table_key);
     }
-    spin_lock_bh(&udp_states_lock);
+    spin_unlock_bh(&udp_states_lock);
 
     // do you need SNAT? (LAN -> WAN)
     if (is_local_addr(ntohl(iph->saddr)) && !is_local_addr(ntohl(iph->daddr))) {
-        iph->saddr = inet_select_addr(state->out, 0, RT_SCOPE_UNIVERSE);
+        __be32 pub = inet_select_addr(state->out, 0, RT_SCOPE_UNIVERSE);
+        csum_replace4(&udph->check, iph->saddr, pub);
+        
+        iph->saddr = pub;
         ip_send_check(iph);
     }
 
@@ -151,7 +158,7 @@ int udp_handler(int way, struct sk_buff *skb, const struct nf_hook_state *state)
     }
 
     struct udphdr *udph = (struct udphdr *)(skb->data+iph->ihl*4);
-    if (iph->ihl*4+udph->len < ntohs(iph->tot_len)) {
+    if (iph->ihl*4+ntohs(udph->len) != ntohs(iph->tot_len)) {
         return NF_DROP;
     }
 
@@ -166,7 +173,7 @@ int udp_handler(int way, struct sk_buff *skb, const struct nf_hook_state *state)
         return NF_DROP;
     }
 
-    return NF_ACCEPT;
+    return ret;
 }
 
 void udp_timeout_handler(ktime_t now) {
