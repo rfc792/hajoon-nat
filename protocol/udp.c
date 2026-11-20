@@ -75,7 +75,7 @@ static int udp_outbound_handler(const struct nf_hook_state *state, struct iphdr 
     
     struct udp_state_entry *e = NULL;
     struct udp_state_entry *e_new = kzalloc(sizeof(struct udp_state_entry), GFP_ATOMIC);
-    if (!e_new) return -1;
+    if (!e_new) return NF_DROP;
     
     __be16 new_port = 0;
     int table_key = ntohs(udph->dest)+ntohl(iph->daddr); // the table key is dport + daddr
@@ -120,7 +120,7 @@ static int udp_outbound_handler(const struct nf_hook_state *state, struct iphdr 
             spin_unlock_bh(&udp_states_lock);
             kfree(e_new);
 
-            return -1;
+            return NF_DROP;
         }
 
         e_new->src = iph->saddr;
@@ -162,18 +162,13 @@ int udp_handler(int way, struct sk_buff *skb, const struct nf_hook_state *state)
         return NF_DROP;
     }
 
-    int ret = 0;
     if (way == WAY_INBOUND) {
-        ret = udp_inbound_handler(state, iph, udph);
+        return udp_inbound_handler(state, iph, udph);
     } else if (way == WAY_OUTBOUND) {
-        ret = udp_outbound_handler(state, iph, udph);
+        return udp_outbound_handler(state, iph, udph);
     }
 
-    if (ret < 0) {
-        return NF_DROP;
-    }
-
-    return ret;
+    return NF_DROP;
 }
 
 void udp_timeout_handler(ktime_t now) {
