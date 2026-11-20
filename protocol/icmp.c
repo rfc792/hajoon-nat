@@ -47,7 +47,7 @@ static DEFINE_HASHTABLE(icmp_states, 10); // size is 1024 (2^10)
 static int icmp_echo_outbound_handler(struct sk_buff *skb, struct iphdr *iph, struct icmphdr *icmph, const struct nf_hook_state *state) {
     struct icmp_state_entry *e = NULL;
     struct icmp_state_entry *e_new = kzalloc(sizeof(*e_new), GFP_ATOMIC);
-    if (!e_new) return -1;
+    if (!e_new) return NF_DROP;
 
     // parse data and get data's hash using xxh64
     u8 *data = skb->data+sizeof(*icmph)+(iph->ihl*4);
@@ -106,7 +106,7 @@ static int icmp_echo_outbound_handler(struct sk_buff *skb, struct iphdr *iph, st
             spin_unlock_bh(&icmp_states_lock);
             kfree(e_new);
 
-            return -1;
+            return NF_DROP;
         }
 
         e_new->src = iph->saddr;
@@ -136,7 +136,7 @@ static int icmp_echo_outbound_handler(struct sk_buff *skb, struct iphdr *iph, st
     csum_replace2(&icmph->checksum, icmph->un.echo.id, new_id);
     icmph->un.echo.id = new_id;
 
-    return 0;
+    return NF_ACCEPT;
 }
 
 static int icmp_echo_inbound_handler(struct sk_buff *skb, struct iphdr *iph, struct icmphdr *icmph) {
@@ -167,7 +167,7 @@ static int icmp_echo_inbound_handler(struct sk_buff *skb, struct iphdr *iph, str
             }
 
             if (!correct) {
-                ret = -1;
+                ret = NF_DROP;
                 break;
             }
             
@@ -179,7 +179,7 @@ static int icmp_echo_inbound_handler(struct sk_buff *skb, struct iphdr *iph, str
             iph->daddr = entry->src;
             ip_send_check(iph);
             
-            ret = 0;
+            ret = NF_ACCEPT;
 
             break;
         }
@@ -196,14 +196,12 @@ int icmp_handler(int way, struct sk_buff *skb, const struct nf_hook_state *state
         return NF_DROP;
     }
 
-    struct icmphdr *icmph = (struct icmphdr *)(skb->data+iph->ihl*4);
-    
-    int ret = 0;
+    struct icmphdr *icmph = (struct icmphdr *)(skb->data+iph->ihl*4);   
     switch (icmph->type) {
         // icmp echo request
         case 8: {
             if (way == WAY_OUTBOUND) {
-                ret = icmp_echo_outbound_handler(skb, iph, icmph, state);
+                return icmp_echo_outbound_handler(skb, iph, icmph, state);
             }
         
             break;
@@ -212,18 +210,14 @@ int icmp_handler(int way, struct sk_buff *skb, const struct nf_hook_state *state
         // icmp echo reply
         case 0: {
             if (way == WAY_INBOUND) {
-                ret = icmp_echo_inbound_handler(skb, iph, icmph);
+                return icmp_echo_inbound_handler(skb, iph, icmph);
             }
             
             break;
         }
     }
 
-    if (ret < 0) {
-        return NF_DROP;
-    }
-
-    return NF_ACCEPT;
+    return NF_DROP;
 }
 
 void deinit_icmp(void) {
