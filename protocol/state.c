@@ -26,4 +26,7 @@ void init_multi_timeout_worker(void) {
 
 void deinit_multi_timeout_worker(void) {
     cancel_delayed_work_sync(&multi_timeout_work);
+    
+    deinit_udp();
+    deinit_icmp();
 }
