@@ -171,6 +171,21 @@ int udp_handler(int way, struct sk_buff *skb, const struct nf_hook_state *state)
     return NF_DROP;
 }
 
+void deinit_udp(void) {
+    spin_lock_bh(&udp_states_lock);
+
+    struct hlist_node *tmp; // next node's address
+    struct udp_state_entry *e; // current node address
+    
+    unsigned int i;
+    hash_for_each_safe(udp_states, i, tmp, e, node) {
+        hash_del(&e->node);
+        kfree(e);
+    }
+
+    spin_unlock_bh(&udp_states_lock);
+}
+
 void udp_timeout_handler(ktime_t now) {
     spin_lock_bh(&udp_states_lock);
 
